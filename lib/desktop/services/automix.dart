@@ -19,7 +19,7 @@
 // Plug a [TempoSource] with a real analyser in to improve it.
 //
 // NOT compiled or run by the author (no Dart/Flutter SDK was available).
-
+import 'dart:convert';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'beat_haptics.dart' show BpmCache, DeezerTempoSource, TempoSource;
@@ -163,3 +163,52 @@ static Map<String, dynamic>? getCustomTransition(String pairKey) {
     }
     return null;
   }
+}
+class Automix {
+  Future<CrossfadePlan?> plan(
+    Map<String, dynamic> outgoing,
+    Map<String, dynamic> incoming,
+  ) async {
+    final pairKey = _pairKey(outgoing, incoming);
+    final custom = AutomixPrefs.getCustomTransition(pairKey);
+
+    if (custom != null && custom['enabled'] == false) {
+      return null;
+    }
+
+    final int bars = (custom?['bars'] as num?)?.toInt() ?? 4;
+    final int offsetMs = (custom?['offsetMs'] as num?)?.toInt() ?? 0;
+    final String preset = (custom?['preset'] as String?) ?? 'auto';
+
+    final double bpmOut = _extractBpm(outgoing) ?? 120.0;
+    final double bpmIn = _extractBpm(incoming) ?? bpmOut;
+
+    // 4 beats per bar -> seconds per bar = 60 / bpm * 4
+    final double secondsPerBar = (60.0 / bpmOut.clamp(60.0, 200.0)) * 4.0;
+    final int overlapMs =
+        ((secondsPerBar * bars * 1000.0).round() + offsetMs).clamp(1500, 30000);
+
+    switch (preset) {
+      case 'fade':
+        return CrossfadePlan.plain(overlapMs ~/ 1000);
+      case 'rise':
+      case 'blend':
+      case 'auto':
+      default:
+        return CrossfadePlan.plain((overlapMs / 1000.0).ceil().clamp(1, 30));
+    }
+  }
+
+  String _pairKey(Map<String, dynamic> out, Map<String, dynamic> inn) {
+    final outId = (out['id'] ?? out['videoId'] ?? '').toString();
+    final innId = (inn['id'] ?? inn['videoId'] ?? '').toString();
+    return '$outId->$innId';
+  }
+
+  double? _extractBpm(Map<String, dynamic> song) {
+    final raw = song['bpm'];
+    if (raw is num) return raw.toDouble();
+    if (raw != null) return double.tryParse(raw.toString());
+    return null;
+  }
+}
