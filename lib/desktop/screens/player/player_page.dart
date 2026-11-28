@@ -150,6 +150,57 @@ class _PlayerPageState extends State<PlayerPage>
       context.pop();
     }
   }
+  Map<String, dynamic> _mediaItemToSongMap(
+    MediaItem? item, {
+    String fallbackId = '',
+  }) {
+    if (item == null) {
+      return <String, dynamic>{
+        'id': fallbackId,
+        'title': '',
+        'artist': '',
+      };
+    }
+    final extras = item.extras;
+    final bpmRaw = extras?['bpm'];
+    final double? bpm = bpmRaw is num
+        ? bpmRaw.toDouble()
+        : (bpmRaw != null ? double.tryParse(bpmRaw.toString()) : null);
+    return <String, dynamic>{
+      ...?extras,
+      'id': extras?['videoId'] ?? extras?['id'] ?? item.id,
+      'title': item.title,
+      'artist': item.artist ?? extras?['artist'] ?? '',
+      'duration': item.duration,
+      if (bpm != null) 'bpm': bpm,
+    };
+  }
+
+  Future<void> _openTransitionEditor() async {
+    final mp = GetIt.I<MediaPlayer>();
+    final current = currentSong ?? mp.currentSongNotifier.value;
+    if (current == null) return;
+
+    final list = mp.songList;
+    final idx = mp.currentIndex.value ?? 0;
+    final MediaItem? nextItem =
+        (list.isNotEmpty && idx + 1 < list.length) ? list[idx + 1] : null;
+
+    final outMap = _mediaItemToSongMap(current, fallbackId: current.id);
+    final innMap = _mediaItemToSongMap(nextItem, fallbackId: 'next_track');
+
+    if (!mounted) return;
+    HapticFeedback.selectionClick();
+    await showModalBottomSheet>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => DjTransitionEditorSheet(
+        outgoingSong: outMap,
+        incomingSong: innMap,
+      ),
+    );
+  }
 
   /// SP-76: hides the page's own artwork while the shell's sheet is
   /// mid-morph (the shell paints the morphing thumb→artwork on top and the
