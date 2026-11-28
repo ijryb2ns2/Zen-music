@@ -958,8 +958,7 @@ Future<void> _openTransitionEditorFromPlayer() async {
   }
 
 
-  Widget _topBar(MediaItem song) =>
-      _isMobile ? _buildTopBarMobile(song) : _buildTopBarDesktop(song);
+Widget _topBar(MediaItem song) => _buildTopBarDesktop(song);
 
   Widget _playerColumn(MediaItem song, BoxConstraints box,
       {required bool swap}) =>
