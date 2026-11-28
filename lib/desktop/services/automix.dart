@@ -29,11 +29,27 @@ import 'song_dna.dart';
 class AutomixPrefs {
   AutomixPrefs._();
 
-  static const String _key = 'AUTOMIX_ENABLED';
+  static const String _boxName = 'SETTINGS';
+  static const String _enabledKey = 'AUTOMIX_ENABLED';
+  static const String _barsKey = 'AUTOMIX_BARS';
+  static const String _presetKey = 'AUTOMIX_PRESET';
+  static const String _curveKey = 'AUTOMIX_CURVE';
+  static const String _customMapKey = 'AUTOMIX_CUSTOM_TRANSITIONS';
+
+  static Box<dynamic>? _settingsBox() {
+    try {
+      if (Hive.isBoxOpen(_boxName)) {
+        return Hive.box(_boxName);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static bool get enabled {
     try {
-      return Hive.box('SETTINGS').get(_key, defaultValue: false) == true;
+      return _settingsBox()?.get(_enabledKey, defaultValue: false) == true;
     } catch (_) {
       return false;
     }
@@ -41,75 +57,97 @@ class AutomixPrefs {
 
   static Future<void> setEnabled(bool v) async {
     try {
-      await Hive.box('SETTINGS').put(_key, v);
+      await _settingsBox()?.put(_enabledKey, v);
     } catch (_) {}
   }
-}
 
-class Automix {
-  Automix({TempoSource? tempoSource})
-      : _tempo = tempoSource ?? DeezerTempoSource();
-
-  final TempoSource _tempo;
-  final BpmCache _cache = BpmCache();
-
-  /// Largest tempo gap (as a fraction) that is bridged by stretching.
-  static const double maxStretch = 0.08;
-
-  Future<double?> _bpm(Map<String, dynamic> song) async {
-    final direct = song['bpm'];
-    if (direct is num && direct >= 50 && direct <= 240) {
-      return direct.toDouble();
+  /// Selectable bar lengths: 2, 4, 8, or 16 bars. Null means auto-sized.
+  static int? get preferredBars {
+    try {
+      final raw = _settingsBox()?.get(_barsKey);
+      if (raw is int && const {2, 4, 8, 16}.contains(raw)) {
+        return raw;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
-    final (title, artist, _) = SongDna.idsFromSong(song);
-    if (title.isEmpty) return null;
-    final cached = await _cache.get(title, artist);
-    if (cached != null) return cached;
-    final found = await _tempo.tempoFor(title, artist);
-    if (found != null) await _cache.put(title, artist, found);
-    return found;
   }
 
-  /// Plan for one transition. Always returns a plan (at worst a short plain
-  /// fade) so Automix never turns into a hard cut.
-  Future<CrossfadePlan?> plan(
-    Map<String, dynamic> outgoing,
-    Map<String, dynamic> incoming,
-  ) async {
-    final results = await Future.wait<double?>(
-        [_bpm(outgoing), _bpm(incoming)]);
-    final out = results[0];
-    final inn = results[1];
-    if (out == null || inn == null) {
-      return const CrossfadePlan(
-          window: Duration(seconds: 5), label: 'automix (no tempo)');
-    }
-
-    // Compare tempos allowing half / double time (70 vs 140 are the same groove).
-    double ratio = out / inn;
-    for (final r in <double>[ratio, ratio * 2, ratio / 2]) {
-      if ((r - 1).abs() < (ratio - 1).abs()) ratio = r;
-    }
-
-    if ((ratio - 1).abs() > maxStretch) {
-      return const CrossfadePlan(
-          window: Duration(seconds: 4), label: 'automix (tempos too far)');
-    }
-
-    // Whole bars of the outgoing track: 16 beats, or 8 if that is too long.
-    final beatSec = 60.0 / out;
-    var beats = 16;
-    if (beats * beatSec > 14) beats = 8;
-    if (beats * beatSec < 5) beats = 32;
-    final window = Duration(milliseconds: (beats * beatSec * 1000).round());
-
-    // Meet in the middle: the outgoing deck drifts to the incoming tempo,
-    // the incoming deck starts at the outgoing tempo and relaxes to normal.
-    return CrossfadePlan(
-      window: window,
-      outgoingEndSpeed: 1.0 / ratio,
-      incomingStartSpeed: ratio,
-      label: 'automix ${out.round()}→${inn.round()} BPM',
-    );
+  static Future<void> setPreferredBars(int? bars) async {
+    try {
+      final box = _settingsBox();
+      if (box == null) return;
+      if (bars == null) {
+        await box.delete(_barsKey);
+      } else if (const {2, 4, 8, 16}.contains(bars)) {
+        await box.put(_barsKey, bars);
+      }
+    } catch (_) {}
   }
-}
+
+  static DjMixPreset get preset {
+    try {
+      final raw = _settingsBox()?.get(_presetKey, defaultValue: 'auto');
+      return DjMixPreset.values.firstWhere(
+        (e) => e.name == raw,
+        orElse: () => DjMixPreset.auto,
+      );
+    } catch (_) {
+      return DjMixPreset.auto;
+    }
+  }
+
+  static Future<void> setPreset(DjMixPreset preset) async {
+    try {
+      await _settingsBox()?.put(_presetKey, preset.name);
+    } catch (_) {}
+  }
+
+  static DjFadeCurve get curve {
+    try {
+      final raw = _settingsBox()?.get(_curveKey, defaultValue: 'equalPower');
+      return DjFadeCurve.values.firstWhere(
+        (e) => e.name == raw,
+        orElse: () => DjFadeCurve.equalPower,
+      );
+    } catch (_) {
+      return DjFadeCurve.equalPower;
+    }
+  }
+
+  static Future<void> setCurve(DjFadeCurve curve) async {
+    try {
+      await _settingsBox()?.put(_curveKey, curve.name);
+    } catch (_) {}
+  }
+
+  /// Saves a custom transition config keyed by "songA_id -> songB_id".
+  static Future<void> saveCustomTransition({
+    required String pairKey,
+    required int bars,
+    required DjMixPreset preset,
+    required DjFadeCurve curve,
+    int offsetMs = 0,
+  }) async {
+    try {
+      final box = _settingsBox();
+      if (box == null) return;
+      final existing = box.get(_customMapKey);
+      final map = existing is Map
+          ? Map<String, dynamic>.from(existing)
+          : <String, dynamic>{};
+      map[pairKey] = <String, dynamic>{
+        'bars': bars,
+        'preset': preset.name,
+        'curve': curve.name,
+        'offsetMs': offsetMs,
+      };
+      await box.put(_customMapKey, map);
+    } catch (_) {}
+  }
+
+  static Map<String, dynamic>? getCustomTransition(String pairKey) {
+    try {
+      final existing = _settingsBox()?.get(_customMapKey);
+      if (existing
