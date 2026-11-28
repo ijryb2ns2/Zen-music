@@ -147,7 +147,19 @@ class AutomixPrefs {
     } catch (_) {}
   }
 
-  static Map<String, dynamic>? getCustomTransition(String pairKey) {
+static Map<String, dynamic>? getCustomTransition(String pairKey) {
     try {
       final existing = _settingsBox()?.get(_customMapKey);
-      if (existing
+      if (existing is Map) {
+        final raw = existing[pairKey];
+        if (raw is Map) {
+          return raw.map(
+            (key, value) => MapEntry(key.toString(), value),
+          );
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
