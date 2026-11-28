@@ -25,27 +25,62 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
-/// How one transition should sound. Plain crossfade uses [CrossfadePlan.plain].
+enum DjMixPreset {
+  auto,
+  fade,
+  rise,
+  blend,
+}
+
+enum DjFadeCurve {
+  equalPower,
+  linear,
+  smoothStep,
+}
+
+/// How one DJ transition should sound.
 class CrossfadePlan {
   const CrossfadePlan({
     required this.window,
     this.outgoingEndSpeed = 1.0,
     this.incomingStartSpeed = 1.0,
-    this.label = 'crossfade',
+    this.preset = DjMixPreset.auto,
+    this.curve = DjFadeCurve.equalPower,
+    this.label = 'dj-mix',
   });
 
   factory CrossfadePlan.plain(int seconds) =>
       CrossfadePlan(window: Duration(seconds: seconds));
 
-  /// Length of the overlap.
+  /// Converts bars (4 beats per bar in 4/4 time) + BPM into transition duration.
+  factory CrossfadePlan.fromBars({
+    required int bars,
+    required double bpm,
+    double outgoingEndSpeed = 1.0,
+    double incomingStartSpeed = 1.0,
+    DjMixPreset preset = DjMixPreset.auto,
+    DjFadeCurve curve = DjFadeCurve.equalPower,
+    String label = 'bars-mix',
+  }) {
+    final safeBpm = bpm > 20 ? bpm : 120.0;
+    final safeBars = bars > 0 ? bars : 4;
+    final seconds = (safeBars * 4) * (60.0 / safeBpm);
+    final ms = (seconds * 1000).round().clamp(500, 30000);
+    return CrossfadePlan(
+      window: Duration(milliseconds: ms),
+      outgoingEndSpeed: outgoingEndSpeed,
+      incomingStartSpeed: incomingStartSpeed,
+      preset: preset,
+      curve: curve,
+      label: label,
+    );
+  }
+
   final Duration window;
-
-  /// Speed the outgoing deck is ramped to by the end of the overlap.
   final double outgoingEndSpeed;
-
-  /// Speed the incoming deck starts at; it ramps back to 1.0 by the end.
   final double incomingStartSpeed;
-
+  final DjMixPreset preset;
+  final DjFadeCurve curve;
   final String label;
 
   bool get stretches =>
@@ -53,8 +88,6 @@ class CrossfadePlan {
       (incomingStartSpeed - 1.0).abs() > 0.001;
 }
 
-/// Asked right before a transition: how long and how to blend it. Returning
-/// null means "no overlap for this one" (a hard, gapless cut).
 typedef PlanProvider = Future<CrossfadePlan?> Function(
   Map<String, dynamic> outgoing,
   Map<String, dynamic> incoming,
@@ -73,29 +106,12 @@ class CrossfadeEngine {
   }) : _player = player;
 
   final AudioPlayer _player;
-
-  /// Builds a fresh audio source for a song map (the app's own resolver).
-  /// Null = no source under the selected quality tier (strict lossless
-  /// mode) — the blend is skipped and the transition stays a hard cut.
   final Future<AudioSource?> Function(Map<String, dynamic> song) buildSource;
-
-  /// The song map at a queue index, or null.
   final Map<String, dynamic>? Function(int index) songAt;
-
-  /// The song that follows the one at [index]: from the loaded sequence, or
-  /// from the wider queue when the player has not preloaded it yet.
   final Map<String, dynamic>? Function(int index) nextSong;
-
-  /// Moves playback to the next track (the app's own skip logic).
   final Future<void> Function() advance;
-
-  /// Plan for the coming transition.
   final PlanProvider plan;
-
-  /// True while crossfading must stay out of the way (engine-owned playback,
-  /// repeat-one, etc.).
   final bool Function() isBlocked;
-
   final void Function(CrossfadePlan)? onPlanStarted;
 
   static const Duration _lead = Duration(seconds: 8);
@@ -105,13 +121,13 @@ class CrossfadeEngine {
   StreamSubscription<int?>? _idxSub;
   StreamSubscription<bool>? _playingSub;
 
-  AudioPlayer? _deck; // the outgoing tail
+  AudioPlayer? _deck;
   Timer? _ramp;
   int _token = 0;
   bool _preparing = false;
   bool _blending = false;
   DateTime _ignoreIndexUntil = DateTime.fromMillisecondsSinceEpoch(0);
-  int? _preparedFor; // queue index we already handled
+  int? _preparedFor;
 
   bool get active => _preparing || _blending;
 
@@ -129,10 +145,7 @@ class CrossfadeEngine {
   }
 
   void _onIndex(int? i) {
-    // Our own advance can emit several index events (stop, then the new
-    // track); ignore them for a few seconds.
     if (DateTime.now().isBefore(_ignoreIndexUntil)) return;
-    // A manual skip / stop / new queue while a blend is in flight.
     if (active) unawaited(cancel());
   }
 
@@ -145,8 +158,6 @@ class CrossfadeEngine {
   }
 
   void _onPosition(Duration pos) {
-    // Safety net: outside a blend the main player is always at full volume
-    // and normal speed, so a missed restore can never leave a track quiet.
     if (!active && _player.volume < 0.999) {
       unawaited(_player.setVolume(1.0));
     }
@@ -156,7 +167,6 @@ class CrossfadeEngine {
     final total = _player.duration;
     if (total == null || total <= Duration.zero) return;
     final remaining = total - pos;
-    // Early enough to load the deck, not so early we miss the fade point.
     if (remaining > _lead + const Duration(seconds: 12) ||
         remaining <= Duration.zero) {
       return;
@@ -176,9 +186,10 @@ class CrossfadeEngine {
       final p = await plan(out, inn);
       if (p == null || p.window <= Duration.zero) return;
       if (token != _token) return;
-      // The window can never be longer than the track allows.
+
       var window = p.window;
-      final maxWindow = Duration(milliseconds: (total.inMilliseconds * 0.45).round());
+      final maxWindow =
+          Duration(milliseconds: (total.inMilliseconds * 0.45).round());
       if (window > maxWindow) window = maxWindow;
       if (window < const Duration(milliseconds: 500)) return;
 
@@ -186,12 +197,9 @@ class CrossfadeEngine {
       final now = _player.position;
       if (switchAt <= now + const Duration(milliseconds: 600)) return;
 
-      // Load the outgoing track on the second deck, parked at the switch point.
       deck = AudioPlayer();
       final src = await buildSource(out);
       if (src == null) {
-        // Strict lossless miss — no lossless replay available for the
-        // outgoing track: let the transition stay a normal hard cut.
         await deck.dispose();
         deck = null;
         return;
@@ -204,8 +212,8 @@ class CrossfadeEngine {
       }
       _deck = deck;
 
-      // Wait for the main player to reach the switch point.
-      final deadline = DateTime.now().add(total - now + const Duration(seconds: 3));
+      final deadline =
+          DateTime.now().add(total - now + const Duration(seconds: 3));
       while (_player.position < switchAt - const Duration(milliseconds: 25)) {
         if (token != _token ||
             !_player.playing ||
@@ -217,7 +225,6 @@ class CrossfadeEngine {
         await Future<void>.delayed(const Duration(milliseconds: 15));
       }
 
-      // Switch: deck takes the tail, the main player moves on, blend starts.
       _blending = true;
       _preparing = false;
       onPlanStarted?.call(p);
@@ -232,13 +239,19 @@ class CrossfadeEngine {
       if (p.incomingStartSpeed != 1.0) {
         unawaited(_player.setSpeed(p.incomingStartSpeed));
       }
-      _startRamp(token, deck, CrossfadePlan(
-        window: window,
-        outgoingEndSpeed: p.outgoingEndSpeed,
-        incomingStartSpeed: p.incomingStartSpeed,
-        label: p.label,
-      ));
-      deck = null; // owned by the ramp now
+      _startRamp(
+        token,
+        deck,
+        CrossfadePlan(
+          window: window,
+          outgoingEndSpeed: p.outgoingEndSpeed,
+          incomingStartSpeed: p.incomingStartSpeed,
+          preset: p.preset,
+          curve: p.curve,
+          label: p.label,
+        ),
+      );
+      deck = null;
     } catch (e) {
       debugPrint('[crossfade] aborted: $e');
       if (deck != null) await _teardownDeck(deck);
@@ -246,6 +259,50 @@ class CrossfadeEngine {
     } finally {
       if (_blending == false) _preparing = false;
     }
+  }
+
+  (double outVol, double inVol) _computeVolumes(double t, CrossfadePlan p) {
+    final clamped = t.clamp(0.0, 1.0);
+    double outVol;
+    double inVol;
+
+    switch (p.curve) {
+      case DjFadeCurve.linear:
+        outVol = 1.0 - clamped;
+        inVol = clamped;
+        break;
+      case DjFadeCurve.smoothStep:
+        final s = clamped * clamped * (3 - 2 * clamped);
+        outVol = 1.0 - s;
+        inVol = s;
+        break;
+      case DjFadeCurve.equalPower:
+        outVol = math.cos(clamped * math.pi / 2);
+        inVol = math.sin(clamped * math.pi / 2);
+        break;
+    }
+
+    // Preset flavor adjustments on overlap envelopes.
+    switch (p.preset) {
+      case DjMixPreset.rise:
+        // Slightly lift incoming energy earlier while tapering outgoing cleanly.
+        inVol = math.pow(inVol, 0.82).toDouble();
+        outVol = math.pow(outVol, 1.15).toDouble();
+        break;
+      case DjMixPreset.blend:
+        // Keep both decks audible a bit longer in the middle of the transition.
+        outVol = (outVol * 0.85 + 0.15 * (1.0 - clamped)).clamp(0.0, 1.0);
+        inVol = (inVol * 0.85 + 0.15 * clamped).clamp(0.0, 1.0);
+        break;
+      case DjMixPreset.fade:
+        outVol = (1.0 - clamped).clamp(0.0, 1.0);
+        inVol = clamped.clamp(0.0, 1.0);
+        break;
+      case DjMixPreset.auto:
+        break;
+    }
+
+    return (outVol.clamp(0.0, 1.0), inVol.clamp(0.0, 1.0));
   }
 
   void _startRamp(int token, AudioPlayer deck, CrossfadePlan p) {
@@ -259,9 +316,7 @@ class CrossfadeEngine {
       final f = (DateTime.now().difference(start).inMicroseconds /
               p.window.inMicroseconds)
           .clamp(0.0, 1.0);
-      // Equal-power: constant loudness through the overlap.
-      final outVol = math.cos(f * math.pi / 2);
-      final inVol = math.sin(f * math.pi / 2);
+      final (outVol, inVol) = _computeVolumes(f, p);
       try {
         unawaited(deck.setVolume(outVol));
         unawaited(_player.setVolume(inVol));
@@ -285,7 +340,6 @@ class CrossfadeEngine {
     });
   }
 
-  /// Stops any blend in flight and puts the main player back to normal.
   Future<void> cancel() async {
     ++_token;
     _ramp?.cancel();
