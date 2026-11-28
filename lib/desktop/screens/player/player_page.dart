@@ -1,6 +1,7 @@
 // ZenMusic · vorlon-dev
 
 import 'package:zenmusic/desktop/services/l10n.dart';
+import 'package:zenmusic/mobile/widgets/dj_transition_editor_sheet.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
