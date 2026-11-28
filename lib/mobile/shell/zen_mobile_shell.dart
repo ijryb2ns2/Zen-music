@@ -37,7 +37,7 @@ import 'package:zenmusic/desktop/screens/shell/widgets/echo_bottom_player.dart';
 import 'package:zenmusic/desktop/services/media_player.dart';
 import 'package:zenmusic/desktop/services/shell_overlays_bus.dart';
 import 'package:zenmusic/desktop/utils/song_thumbnail.dart';
-
+import 'package:zenmusic/mobile/widgets/dj_transition_editor_sheet.dart';
 const List<int> kZenMobileBranchOrder = [0, 1, 2, 3, 4];
 const int _kDiscoverBranch = 2; // Home, Search, Discover, Saved, Settings
 
