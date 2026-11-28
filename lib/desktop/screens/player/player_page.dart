@@ -673,48 +673,6 @@ Future<void> _openTransitionEditorFromPlayer() async {
     );
   }
 
-  Future<void> _openTransitionEditorFromPlayer() async {
-    final mp = GetIt.I<MediaPlayer>();
-    final current = currentSong ?? mp.currentSongNotifier.value;
-    if (current == null) return;
-
-    final list = mp.songList;
-    final idx = mp.currentIndex.value ?? 0;
-    final MediaItem? nextItem =
-        (list.isNotEmpty && idx + 1 < list.length) ? list[idx + 1] : null;
-
-    final outMap = <String, dynamic>{
-      ...?current.extras,
-      'id': current.extras?['videoId'] ?? current.extras?['id'] ?? current.id,
-      'title': current.title,
-      'artist': current.artist ?? current.extras?['artist'] ?? '',
-      'duration': current.duration,
-    };
-
-    final innMap = <String, dynamic>{
-      ...?nextItem?.extras,
-      'id': nextItem?.extras?['videoId'] ??
-          nextItem?.extras?['id'] ??
-          nextItem?.id ??
-          'next_track',
-      'title': nextItem?.title ?? 'Next Track',
-      'artist': nextItem?.artist ?? nextItem?.extras?['artist'] ?? '',
-      if (nextItem?.duration != null) 'duration': nextItem!.duration,
-    };
-
-    if (!mounted) return;
-    HapticFeedback.selectionClick();
-    await showModalBottomSheet>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => DjTransitionEditorSheet(
-        outgoingSong: outMap,
-        incomingSong: innMap,
-      ),
-    );
-  }
-
   Map<ShortcutActivator, VoidCallback> _shortcuts() => {
     const SingleActivator(LogicalKeyboardKey.space): () =>
         GetIt.I<MediaPlayer>().togglePlayPause(),
