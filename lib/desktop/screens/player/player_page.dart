@@ -209,7 +209,7 @@ Future<void> _openTransitionEditorFromPlayer() async {
 
     if (!mounted) return;
     HapticFeedback.selectionClick();
-    await showModalBottomSheet>(
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
